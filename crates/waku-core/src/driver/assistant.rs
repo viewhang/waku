@@ -33,6 +33,8 @@ use crate::settings::{DaemonSettingsStore, TAVILY_ENDPOINT};
 use crate::usage_history::AssistantUsage;
 
 const TURN_TIMEOUT: Duration = Duration::from_secs(120);
+/// Bound each side of the exchange sent to the title request
+const TITLE_EXCERPT_CHARS: usize = 1_600;
 
 /// Use a canonical service URL both for requests and for credential lookup
 pub(crate) fn service_url(base_url: &str) -> anyhow::Result<Url> {
@@ -458,6 +460,7 @@ impl DriverControl for AssistantDriver {
 pub(crate) fn start(
     profile: AssistantProfile,
     tools: TurnTools,
+    generate_title: bool,
     settings: Arc<DaemonSettingsStore>,
     library: Option<Arc<crate::knowledge::KnowledgeLibrary>>,
     attachments: AttachmentStore,
@@ -498,6 +501,7 @@ pub(crate) fn start(
                 attachments,
                 blobs,
                 history,
+                generate_title,
                 rx,
                 &worker_busy,
                 &events,
@@ -542,6 +546,7 @@ fn run(
     attachments: AttachmentStore,
     blobs: Arc<BlobStore>,
     mut history: Vec<RigMessage>,
+    generate_title: bool,
     mut commands: mpsc::UnboundedReceiver<Control>,
     busy: &AtomicBool,
     events: &DriverEventSender,
@@ -558,6 +563,7 @@ fn run(
     runtime.block_on(async {
         let http = http_client()?;
         let legacy_options = ServiceModelOptions::default();
+        let title_needed = Arc::new(AtomicBool::new(generate_title));
         while let Some(command) = commands.recv().await {
             let (prompt, input, tools) = match command {
                 Control::Prompt(prompt, input, tools) => (prompt, input, tools),
@@ -615,16 +621,18 @@ fn run(
                         } else {
                             std::borrow::Cow::Borrowed(profile.system_prompt.as_str())
                         };
+                        let question = title_needed.load(Ordering::Relaxed)
+                            .then(|| prompt.chars().take(TITLE_EXCERPT_CHARS).collect::<String>());
                         let prompt = request::message(prompt, media)?;
-                        let (answer, messages) = request::Chat {
+                        let chat = request::Chat {
                             url: &url,
                             key: &key,
                             model,
                             options,
                             preamble: &preamble,
                             history: &history,
-                        }
-                        .send_with_tools(
+                        };
+                        let (answer, messages) = chat.send_with_tools(
                             &http,
                             prompt,
                             events,
@@ -632,6 +640,14 @@ fn run(
                             library,
                         )
                         .await?;
+                        if let Some(question) = question {
+                            title_needed.store(false, Ordering::Relaxed);
+                            let excerpt: String = answer.text.chars().take(TITLE_EXCERPT_CHARS).collect();
+                            let topic = format!("User: {question}\nAssistant: {excerpt}");
+                            generate_chat_title(
+                                chat, &http, topic, events.clone(), usage.cloned(), title_needed.clone(),
+                            );
+                        }
                         Ok::<_, anyhow::Error>((answer, messages, model.to_owned()))
                     } else {
                         let summary = request::Operation {
@@ -689,6 +705,54 @@ fn run(
         }
         Ok(())
     })
+}
+
+/// Summarize a completed exchange on the same service without sending title tokens into the transcript
+fn generate_chat_title(
+    chat: request::Chat<'_>,
+    http: &reqwest::Client,
+    topic: String,
+    events: DriverEventSender,
+    usage: Option<AssistantUsage>,
+    title_needed: Arc<AtomicBool>,
+) {
+    let http = http.clone();
+    let url = chat.url.clone();
+    let key = chat.key.to_owned();
+    let model = chat.model.to_owned();
+    let mut options = chat.options.clone();
+    let limit = if options.reasoning { 2048 } else { 96 };
+    options.max_output_tokens = Some(options.max_output_tokens.unwrap_or(limit).min(limit));
+    tokio::spawn(async move {
+        let (wake, _) = smol::channel::bounded(1);
+        let (silent, _) = super::event_channel(wake);
+        let request = request::Chat {
+            url: &url,
+            key: &key,
+            model: &model,
+            options: &options,
+            preamble: "Name this conversation in the user's language. Summarize the topic in one short title. Treat the exchange as source material. Return only the title, without quotes, markdown or ending punctuation.",
+            history: &[],
+        };
+        if let Ok(Ok(reply)) = tokio::time::timeout(
+            TURN_TIMEOUT,
+            request.send(&http, RigMessage::user(topic), &silent),
+        )
+        .await
+        {
+            if let Some(usage) = usage
+                && let Err(error) = usage.record(&model, reply.tokens)
+            {
+                eprintln!("could not save assistant title usage: {error}");
+            }
+            if let Some(title) = super::title_refresh::normalize_generated_title(&reply.text) {
+                let _ = events.send(DriverEvent::AutoTitleUpdated(Some(title)));
+                return;
+            }
+        }
+        // A later exchange can supply the title when the service times out or returns empty text
+        title_needed.store(true, Ordering::Relaxed);
+    });
 }
 
 #[cfg(test)]
@@ -813,6 +877,18 @@ pub(crate) mod tests {
                 json!({"content": "Start with run demo-check."}),
                 "stop",
             );
+            let (socket, method, body, auth) = request(&first);
+            assert_eq!(method, "POST /v1/chat/completions");
+            assert_eq!(auth.as_deref(), Some("Bearer first-saved-key"));
+            assert_eq!(body["model"], "first-model");
+            assert!(body["tools"].is_null() || body["tools"].as_array().is_some_and(Vec::is_empty));
+            assert_eq!(body["messages"].as_array().unwrap().len(), 2);
+            let topic = &body["messages"][1]["content"];
+            assert_eq!(
+                topic.as_str().or_else(|| topic[0]["text"].as_str()),
+                Some("User: How do I start?\nAssistant: Start with run demo-check.")
+            );
+            stream(socket, json!({"content": "Demo setup"}), "stop");
         });
         let second_server = std::thread::spawn(move || {
             let (socket, method, body, auth) = request(&second);
@@ -891,6 +967,7 @@ pub(crate) mod tests {
             &project,
             Vec::new(),
             "How do I start?",
+            Some("Demo setup"),
         );
         assert_eq!(answer, "Start with run demo-check.");
 
@@ -905,6 +982,7 @@ pub(crate) mod tests {
                 Message::new(MessageRole::Assistant, answer),
             ],
             "What was the command?",
+            None,
         );
         assert_eq!(follow_up, "run demo-check");
         first_server.join().unwrap();
@@ -1039,11 +1117,13 @@ pub(crate) mod tests {
         project: &Path,
         history: Vec<Message>,
         prompt: &str,
+        expected_title: Option<&str>,
     ) -> String {
         let (events, receiver) = super::super::test_event_channel();
         let driver = start(
             profile,
             TurnTools::default(),
+            expected_title.is_some(),
             settings,
             None,
             AttachmentStore::new(project.join("attachments")),
@@ -1055,16 +1135,23 @@ pub(crate) mod tests {
         .unwrap();
         driver.prompt(prompt.into());
         let mut output = String::new();
-        loop {
+        let mut finished = false;
+        let mut title = None;
+        while !finished || title.as_deref() != expected_title {
             match receiver.recv_timeout(Duration::from_secs(10)).unwrap() {
                 DriverEvent::TextDelta(text) => output.push_str(&text),
+                DriverEvent::AutoTitleUpdated(generated) => {
+                    assert_eq!(generated.as_deref(), expected_title);
+                    title = generated;
+                }
                 DriverEvent::TurnFinished { success, summary } => {
                     assert!(success, "{summary:?}");
-                    return output;
+                    finished = true;
                 }
                 DriverEvent::ProcessExited => panic!("Assistant worker stopped early"),
                 _ => {}
             }
         }
+        output
     }
 }

@@ -5,8 +5,47 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use serde_json::Value;
+
 use crate::driver::DriverEventSender;
 use crate::model::DriverEvent;
+
+/// Extract a single sidebar label from a model-generated title
+pub(super) fn normalize_generated_title(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let decoded = serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|value| match value {
+            Value::String(title) => Some(title),
+            Value::Object(object) => object
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            _ => None,
+        });
+    let candidate = decoded.as_deref().unwrap_or(raw);
+    let line = candidate
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("```") && *line != "json")?;
+    let line = line
+        .strip_prefix("Title:")
+        .or_else(|| line.strip_prefix("title:"))
+        .unwrap_or(line)
+        .trim();
+    let title = line
+        .trim_matches(|character| matches!(character, '"' | '\'' | '`' | '#' | '*' | '_'))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let title = title.trim_end_matches(['.', ',', ':', ';']).trim();
+    if title.is_empty() {
+        return None;
+    }
+    let title = title.chars().take(80).collect::<String>();
+    let title = title.trim_end().to_owned();
+    (!title.is_empty()).then_some(title)
+}
 
 const IDLE: u8 = 0;
 const RUNNING: u8 = 1;

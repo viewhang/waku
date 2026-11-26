@@ -1940,14 +1940,19 @@ impl Waku {
             .sessions
             .iter()
             .find(|session| session.id == session_id)
-            .map(localized_session_title)
+            .map(AgentSession::display_title)
         else {
             return;
         };
 
-        self.session_rename = Some(session_id);
+        let initial = SharedString::from(if title == AgentSession::DEFAULT_TITLE {
+            String::new()
+        } else {
+            title.to_owned()
+        });
+        self.session_rename = Some((session_id, initial.clone()));
         self.session_rename_input.update(cx, |input, cx| {
-            input.set_content(title, cx);
+            input.set_content(initial, cx);
             input.select_all_text(cx);
         });
         let focus = self.session_rename_input.read(cx).focus();
@@ -1956,7 +1961,7 @@ impl Waku {
     }
 
     pub(super) fn commit_session_rename(&mut self, cx: &mut Context<Self>) {
-        let Some(session_id) = self.session_rename.take() else {
+        let Some((session_id, initial)) = self.session_rename.take() else {
             return;
         };
         let title = self
@@ -1965,22 +1970,34 @@ impl Waku {
             .content()
             .trim()
             .to_owned();
-        let should_update = !title.is_empty()
-            && self
-                .state
-                .sessions
-                .iter()
-                .find(|session| session.id == session_id)
-                .is_some_and(|session| session.title != title);
-        if should_update
-            && self
-                .state
-                .session_mut(session_id)
-                .is_some_and(|session| session.set_title(&title))
+        if let Some(session) = self
+            .state
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            && !title.is_empty()
+            && title != initial.as_str()
+            && session.title != title
+        {
+            if session.detail_loaded {
+                self.save_session_name(session_id, title);
+            } else {
+                self.pending_session_names.insert(session_id, title);
+                self.ensure_session_loaded(session_id, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Persist an explicit name together with the complete session
+    pub(super) fn save_session_name(&mut self, session_id: Uuid, title: String) {
+        if self
+            .state
+            .session_mut(session_id)
+            .is_some_and(|session| session.set_title(title))
         {
             self.save();
         }
-        cx.notify();
     }
 
     fn cancel_session_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2093,8 +2110,11 @@ impl Waku {
         } else {
             "icons/folder.svg"
         };
-        let rename_input =
-            (self.session_rename == Some(session_id)).then(|| self.session_rename_input.clone());
+        let rename_input = self
+            .session_rename
+            .as_ref()
+            .filter(|(id, _)| *id == session_id)
+            .map(|_| self.session_rename_input.clone());
         let renaming = rename_input.is_some();
         let title = if let Some(rename_input) = rename_input {
             div()
@@ -2188,6 +2208,20 @@ impl Waku {
                             status_color(&theme, session.status),
                         ))
                     })
+                    .when(assistant_child && !renaming, |element| {
+                        element.child(
+                            icon_button("rename-session", "icons/pencil.svg", theme)
+                                .h(px(18.0))
+                                .flex_none()
+                                .tab_index(0)
+                                .focus_visible(|style| style.border_1().border_color(theme.accent))
+                                .tooltip(Tooltip::text(tr!("common.rename")))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_activation(cx, move |this, window, cx| {
+                                    this.begin_session_rename(session_id, window, cx);
+                                }),
+                        )
+                    })
                     .when(!renaming, |element| {
                         element.child(
                             icon_button("delete-session", "icons/trash.svg", theme)
@@ -2267,7 +2301,11 @@ impl Waku {
                 .w_full()
                 .child(row)
                 .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
-                    if this.session_rename == Some(session_id) {
+                    if this
+                        .session_rename
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == session_id)
+                    {
                         this.commit_session_rename(cx);
                     }
                 }))
@@ -2635,15 +2673,6 @@ impl Waku {
                             .child(tr_cow!("onboarding.question_mark"))
                     }),
             )
-    }
-}
-
-fn localized_session_title(session: &AgentSession) -> String {
-    let title = session.display_title();
-    if title == AgentSession::DEFAULT_TITLE {
-        tr!("session.new_task")
-    } else {
-        title.to_owned()
     }
 }
 

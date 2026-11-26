@@ -40,7 +40,7 @@ export function beginTurn(
   return {
     ...session,
     auto_title:
-      session.messages.length === 0 && session.title === 'New task' && !session.auto_title
+      session.provider !== 'assistant' && session.messages.length === 0 && session.title === 'New task' && !session.auto_title
         ? promptTitle(visiblePrompt || attachments[0]?.name || '')
         : session.auto_title,
     status: 'connecting',

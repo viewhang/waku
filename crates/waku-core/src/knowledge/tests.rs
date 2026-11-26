@@ -1431,6 +1431,7 @@ fn live_assistant_session(import_only: bool) -> Result<()> {
             knowledge: true,
             ..Default::default()
         },
+        false,
         settings,
         Some(lib.clone()),
         crate::attachments::AttachmentStore::new(tmp.path().join("attachments")),

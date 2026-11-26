@@ -123,6 +123,14 @@ describe('promptSubmitted', () => {
     expect(result.session.auto_title).toBe('Add a dark mode toggle to settings')
     expect(result.session.turns.at(-1)?.turn_count).toBe(1)
   })
+
+  test('an assistant waits for the model to name its first exchange', () => {
+    const chat: AgentSession = { ...idleSession(), provider: 'assistant', messages: [], turns: [] }
+    const submitted = apply(chat, 'promptSubmitted', SUBMISSION)
+    expect(submitted.auto_title).toBeFalsy()
+    const titled = apply(submitted, 'autoTitleUpdated', 'Conversation topic')
+    expect(titled.auto_title).toBe('Conversation topic')
+  })
 })
 
 test('mirrors image attachments on submitted prompts and completed assistant replies', () => {

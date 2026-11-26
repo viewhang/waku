@@ -1016,7 +1016,6 @@ impl Waku {
         cx: &mut Context<Self>,
     ) {
         let mut session = AgentSession::new(project_id, ProviderKind::Assistant);
-        session.auto_title = Some(profile.name.clone());
         session.assistant_id = Some(profile.id);
         self.set_sidebar_group_collapsed(SidebarGroup::Assistant(profile.id), false, cx);
         session.model = Some(profile.model.clone());

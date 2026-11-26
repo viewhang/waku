@@ -201,6 +201,7 @@ fn estimate(message: &Message) -> Result<usize> {
     })
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Chat<'a> {
     pub url: &'a Url,
     pub key: &'a str,

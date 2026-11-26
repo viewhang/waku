@@ -610,10 +610,9 @@ function asThreadGoal(payload: unknown): ThreadGoal | null {
   return value as unknown as ThreadGoal
 }
 
-/** Mirror of the desktop's prompt-derived title fallback: first seven words,
- * ellipsized at 54 characters, applied only while the task is unnamed. */
+/** CLI tasks use the first prompt until the provider supplies a title, while assistant chats await their model */
 function setTitleFromPrompt(session: AgentSession, prompt: string) {
-  if (session.messages.length > 0 || session.title !== 'New task' || session.auto_title) return
+  if (session.provider === 'assistant' || session.messages.length > 0 || session.title !== 'New task' || session.auto_title) return
   let title = prompt.split(/\s+/u).filter(Boolean).slice(0, 7).join(' ')
   if (!title) return
   if ([...title].length > 54) title = `${[...title].slice(0, 53).join('')}…`

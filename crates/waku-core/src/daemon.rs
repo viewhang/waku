@@ -1031,6 +1031,11 @@ impl Backend for WakuBackend {
                         .as_ref()
                         .and_then(|session| session.assistant_web_search)
                         .unwrap_or_else(|| self.settings.assistant_web_search(profile.id));
+                    // Older assistant chats used their profile name as the automatic title
+                    let generate_title = stored.as_ref().is_none_or(|session| {
+                        session.title == AgentSession::DEFAULT_TITLE
+                            && session.auto_title.as_deref().is_none_or(|title| title == profile.name)
+                    });
                     driver::assistant::start(
                         profile,
                         driver::assistant::TurnTools {
@@ -1040,6 +1045,7 @@ impl Backend for WakuBackend {
                                 .and_then(|session| session.assistant_knowledge)
                                 .unwrap_or(false),
                         },
+                        generate_title,
                         self.settings.clone(),
                         Some(self.knowledge.clone()),
                         self.attachments.clone(),

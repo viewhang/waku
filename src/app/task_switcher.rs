@@ -172,15 +172,6 @@ fn task_switcher_grid_height(count: usize, columns: usize, viewport_height: f32)
     content_height.min((viewport_height - WINDOW_MARGIN).max(CARD_HEIGHT + GRID_INSET * 2.0))
 }
 
-fn task_switcher_title(session: &AgentSession) -> String {
-    let title = session.display_title();
-    if title == AgentSession::DEFAULT_TITLE {
-        tr!("session.new_task")
-    } else {
-        title.to_owned()
-    }
-}
-
 fn task_switcher_branch(workspace: &SessionWorkspace) -> Option<&str> {
     match workspace {
         SessionWorkspace::Local => None,
@@ -659,7 +650,7 @@ impl Waku {
                             } else {
                                 theme.text_secondary
                             })
-                            .child(task_switcher_title(session)),
+                            .child(localized_session_title(session)),
                     ),
             )
             .into_any_element()

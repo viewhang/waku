@@ -9,6 +9,7 @@ use super::{TokenTotals, UsageProvider, UsageRecord};
 
 const DATABASE: &str = "assistant-usage.sqlite3";
 
+#[derive(Clone)]
 pub(crate) struct AssistantUsage {
     path: PathBuf,
     session_id: Uuid,

@@ -123,6 +123,7 @@ impl Waku {
                 .await;
             let _ = waku.update(cx, |waku, cx| {
                 waku.session_hydrations.remove(&session_id);
+                let pending_name = waku.pending_session_names.remove(&session_id);
                 match result {
                     Ok(session) => {
                         let replaced = if let Some(existing) = waku
@@ -136,6 +137,9 @@ impl Waku {
                         } else {
                             false
                         };
+                        if replaced && let Some(title) = pending_name {
+                            waku.save_session_name(session_id, title);
+                        }
                         let pending = waku
                             .pending_session_activation
                             .filter(|pending| pending.session_id == session_id);

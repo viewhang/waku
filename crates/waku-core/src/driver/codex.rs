@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::computer_use as computer_use_runtime;
+use super::title_refresh::normalize_generated_title;
 use crate::computer_use;
 use crate::driver::{
     DriverControl, DriverEventSender, DriverEventSink, DriverStartOptions, SessionOptions,
@@ -1276,7 +1277,7 @@ fn generate_codex_title(binary: &Path, cwd: &Path, prompt: &str) -> anyhow::Resu
                 }
                 return generated
                     .as_deref()
-                    .and_then(normalize_codex_title)
+                    .and_then(normalize_generated_title)
                     .ok_or_else(|| anyhow!("Codex returned an empty task title"));
             }
         }
@@ -1287,42 +1288,6 @@ fn generate_codex_title(binary: &Path, cwd: &Path, prompt: &str) -> anyhow::Resu
     let _ = child.wait();
     let _ = reader.join();
     result
-}
-
-fn normalize_codex_title(raw: &str) -> Option<String> {
-    let raw = raw.trim();
-    let decoded = serde_json::from_str::<Value>(raw)
-        .ok()
-        .and_then(|value| match value {
-            Value::String(title) => Some(title),
-            Value::Object(object) => object
-                .get("title")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            _ => None,
-        });
-    let candidate = decoded.as_deref().unwrap_or(raw);
-    let line = candidate
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with("```") && *line != "json")?;
-    let line = line
-        .strip_prefix("Title:")
-        .or_else(|| line.strip_prefix("title:"))
-        .unwrap_or(line)
-        .trim();
-    let title = line
-        .trim_matches(|character| matches!(character, '"' | '\'' | '`' | '#' | '*' | '_'))
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let title = title.trim_end_matches(['.', ',', ':', ';']).trim();
-    if title.is_empty() {
-        return None;
-    }
-    let title = title.chars().take(80).collect::<String>();
-    let title = title.trim_end().to_owned();
-    (!title.is_empty()).then_some(title)
 }
 
 fn wait_for_thread_id(thread_id: &Mutex<Option<String>>) -> Option<String> {
@@ -2870,14 +2835,14 @@ mod tests {
     #[test]
     fn normalizes_structured_and_plain_codex_titles() {
         assert_eq!(
-            normalize_codex_title("\"Fix Provider Task Titles\"").as_deref(),
+            normalize_generated_title("\"Fix Provider Task Titles\"").as_deref(),
             Some("Fix Provider Task Titles")
         );
         assert_eq!(
-            normalize_codex_title("Title: **Repair title updates.**").as_deref(),
+            normalize_generated_title("Title: **Repair title updates.**").as_deref(),
             Some("Repair title updates")
         );
-        assert_eq!(normalize_codex_title("```\n\n```"), None);
+        assert_eq!(normalize_generated_title("```\n\n```"), None);
     }
 
     #[test]

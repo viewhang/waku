@@ -710,7 +710,7 @@ export function beginTurn(
   const mentions = attachments.map((attachment) => `@${attachment.mention}`).join(' ')
   const providerPrompt = [visiblePrompt, mentions].filter(Boolean).join(' ')
   const autoTitle =
-    session.messages.length === 0 && session.title === 'New task' && !session.auto_title
+    session.provider !== 'assistant' && session.messages.length === 0 && session.title === 'New task' && !session.auto_title
       ? promptTitle(visiblePrompt || attachments[0]?.name || '')
       : session.auto_title
   return {

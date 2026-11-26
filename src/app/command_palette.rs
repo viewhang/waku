@@ -921,7 +921,7 @@ impl Waku {
                     details.push(tr!("command_palette.current"));
                 }
                 let detail = details.join(" · ");
-                let label = session.display_title().to_owned();
+                let label = localized_session_title(session);
                 let content_match = self
                     .command_palette
                     .message_matches

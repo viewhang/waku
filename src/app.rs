@@ -1344,7 +1344,10 @@ pub struct Waku {
     transcript_control_focuses: RefCell<HashMap<String, FocusHandle>>,
     session_navigation: SessionNavigation,
     /// Sidebar task currently showing its inline rename field.
-    session_rename: Option<Uuid>,
+    /// Retain the initial text so closing an unchanged editor cannot override a newly generated title
+    session_rename: Option<(Uuid, SharedString)>,
+    /// Hold edits to list-only rows until their transcript is available for the session save
+    pending_session_names: HashMap<Uuid, String>,
     /// One stable field reused across sidebar rows so virtualization never
     /// replaces the focused editor while a rename is in progress.
     session_rename_input: Entity<TextInput>,
@@ -1691,6 +1694,17 @@ use transcript_view::ConversationNavigationRail;
 /// newlines still produce multiple visual lines.
 fn single_line_label(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Localize the empty title for its session type across desktop navigation and notifications
+fn localized_session_title(session: &AgentSession) -> String {
+    match session.display_title() {
+        AgentSession::DEFAULT_TITLE if session.provider == ProviderKind::Assistant => {
+            tr!("session.new_chat")
+        }
+        AgentSession::DEFAULT_TITLE => tr!("session.new_task"),
+        title => title.to_owned(),
+    }
 }
 
 /// Seconds until any session's time label next changes value, or `None` when
@@ -2939,6 +2953,7 @@ impl Waku {
                 transcript_control_focuses: RefCell::new(HashMap::new()),
                 session_navigation,
                 session_rename: None,
+                pending_session_names: HashMap::new(),
                 session_rename_input,
                 sidebar_collapsed_groups: HashSet::new(),
                 sidebar_group_reveal_counts: HashMap::new(),

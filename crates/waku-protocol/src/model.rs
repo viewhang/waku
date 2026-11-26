@@ -1248,7 +1248,11 @@ impl AgentSession {
     }
 
     pub fn set_title_from_prompt(&mut self, prompt: &str) {
-        if self.messages.len() > 1 || self.title != Self::DEFAULT_TITLE || self.auto_title.is_some()
+        // Assistant conversations take their topic from the dialogue model after an exchange
+        if self.provider == ProviderKind::Assistant
+            || self.messages.len() > 1
+            || self.title != Self::DEFAULT_TITLE
+            || self.auto_title.is_some()
         {
             return;
         }
@@ -4176,6 +4180,18 @@ mod tests {
             "build a really polished local agent interface"
         );
         assert_eq!(session.title, AgentSession::DEFAULT_TITLE);
+    }
+
+    #[test]
+    fn assistant_titles_come_from_the_model_and_yield_to_a_manual_name() {
+        let mut chat = AgentSession::new(Uuid::new_v4(), ProviderKind::Assistant);
+        chat.set_title_from_prompt("Long opening question");
+        assert!(chat.auto_title.is_none());
+        assert!(chat.set_auto_title(Some("Opening topic".into())));
+        assert_eq!(chat.display_title(), "Opening topic");
+        assert!(chat.set_title("My notes"));
+        assert!(chat.set_auto_title(Some("Delayed title".into())));
+        assert_eq!(chat.display_title(), "My notes");
     }
 
     #[test]

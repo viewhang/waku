@@ -364,13 +364,7 @@ impl Waku {
                             .sessions
                             .iter()
                             .find(|session| session.id == session_id)
-                            .map(|session| {
-                                if session.display_title() == AgentSession::DEFAULT_TITLE {
-                                    tr!("session.new_task")
-                                } else {
-                                    session.display_title().to_owned()
-                                }
-                            })
+                            .map(localized_session_title)
                     })
                     .flatten();
                 self.finish_streaming_assistant(session_id);
@@ -671,11 +665,7 @@ impl Waku {
                         .iter()
                         .find(|session| session.id == session_id)
                         .map(|session| {
-                            let title = if session.display_title() == AgentSession::DEFAULT_TITLE {
-                                tr!("session.new_task")
-                            } else {
-                                session.display_title().to_owned()
-                            };
+                            let title = localized_session_title(session);
                             let body = if success {
                                 tr!("session.turn_completed")
                             } else {

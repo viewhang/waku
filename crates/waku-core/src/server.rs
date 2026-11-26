@@ -1495,6 +1495,7 @@ mod tests {
         let mut session = AgentSession::new(project.id, ProviderKind::Assistant);
         let session_id = session.id;
         let turn_id = session.begin_turn("old context");
+        session.set_title("Previous discussion");
         session.push_message(MessageRole::Assistant, "old answer");
         session.finish_active_turn(TurnStatus::Completed);
         session.context_usage = Some(ContextUsage {

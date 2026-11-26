@@ -239,6 +239,7 @@ common.remove: 削除
 common.rename: 名前を変更
 
 session.new_task: 新規タスク
+session.new_chat: 新しいチャット
 session.delete: チャットを削除
 session.confirm_delete: 'チャット「%{title}」を完全に削除しますか？'
 
