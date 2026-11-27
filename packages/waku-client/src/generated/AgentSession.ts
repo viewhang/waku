@@ -46,9 +46,13 @@ assistant_web_search?: boolean | null,
  */
 assistant_knowledge?: boolean | null,
 /**
- * Completed assistant chat boundaries retained as transcript dividers
+ * Assistant chat boundaries retained as transcript dividers
  */
-assistant_context_resets?: Array<string>, model?: string | null, runtime_mode: RuntimeMode, reasoning_effort?: string | null, service_tier?: string | null,
+assistant_context_resets?: Array<string>,
+/**
+ * The context meter reading to restore if the latest reset is undone
+ */
+assistant_context_usage_before_reset?: ContextUsage | null, model?: string | null, runtime_mode: RuntimeMode, reasoning_effort?: string | null, service_tier?: string | null,
 /**
  * Selected context window, when the provider exposes more than one.
  */

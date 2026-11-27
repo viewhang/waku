@@ -8,8 +8,9 @@ use uuid::Uuid;
 use crate::attachments::{AttachmentUpload, StoredAttachment};
 use crate::computer_use::ComputerPermissions;
 use crate::model::{
-    AgentSession, GoalOperation, MessageAttachment, Project, ProviderKind, ProviderProbe,
-    ProviderResumeCursor, ProviderSessionHistory, ProviderSessionSummary, UserInputAnswer,
+    AgentSession, ContextUsage, GoalOperation, MessageAttachment, Project, ProviderKind,
+    ProviderProbe, ProviderResumeCursor, ProviderSessionHistory, ProviderSessionSummary,
+    UserInputAnswer,
 };
 use crate::persistence::{ComposerDraftChange, ComposerDrafts, SessionMessageMatch};
 use crate::provider_session::{ProviderSessionFork, ProviderSessionForkRequest};
@@ -372,6 +373,10 @@ pub enum Command {
     ClearAssistantContext {
         turn_id: Uuid,
     },
+    /// Restore the context at an unused assistant chat boundary
+    UndoAssistantContextReset {
+        turn_id: Uuid,
+    },
     ForkProviderSession {
         request: ProviderSessionForkRequest,
     },
@@ -512,6 +517,9 @@ pub enum ResponsePayload {
         result: crate::knowledge::KnowledgeResult,
     },
     Ack,
+    AssistantContextRestored {
+        usage: Option<ContextUsage>,
+    },
     SessionRuntime {
         runtime_id: Option<Uuid>,
         supports_steer: bool,

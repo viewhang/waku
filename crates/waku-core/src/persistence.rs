@@ -1250,6 +1250,7 @@ impl StateStore {
         session.assistant_web_search = stored.assistant_web_search;
         session.assistant_knowledge = stored.assistant_knowledge;
         session.assistant_context_resets = stored.assistant_context_resets;
+        session.assistant_context_usage_before_reset = stored.assistant_context_usage_before_reset;
         session.provider_cursor = stored.provider_cursor;
         session.runtime_mode = stored.runtime_mode;
         session.reasoning_effort = stored.reasoning_effort;
@@ -1592,6 +1593,7 @@ fn session_skeleton(row: SessionColumns) -> Option<AgentSession> {
         assistant_web_search: None,
         assistant_knowledge: None,
         assistant_context_resets: Vec::new(),
+        assistant_context_usage_before_reset: None,
         model,
         // Hydration replaces these; the list never reads them.
         runtime_mode: RuntimeMode::default(),

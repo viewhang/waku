@@ -19,8 +19,8 @@ use crate::attachments::AttachmentStore;
 use crate::computer_use::{ComputerTarget, ComputerUsePhase, ComputerUseState};
 use crate::driver::{self, DriverHandle, DriverStartOptions, SessionOptions};
 use crate::model::{
-    ActivityKind, AgentSession, AssistantTool, Checkpoint, CheckpointStatus, DriverEvent,
-    MessageAttachment, PermissionOption, Project, ProviderKind, ProviderResumeCursor,
+    ActivityKind, AgentSession, AssistantTool, Checkpoint, CheckpointStatus, ContextUsage,
+    DriverEvent, MessageAttachment, PermissionOption, Project, ProviderKind, ProviderResumeCursor,
     SessionStatus,
 };
 use crate::persistence::{ComposerDraftStore, PersistedState, StateStore};
@@ -565,14 +565,23 @@ impl Backend for WakuBackend {
                                 self.task_store.hydrate(existing)?;
                                 session.assistant_web_search = existing.assistant_web_search;
                                 session.assistant_knowledge = existing.assistant_knowledge;
+                                // A stale save at the same turn cannot undo the meter change
+                                if session.assistant_context_resets
+                                    != existing.assistant_context_resets
+                                    && session.turns.last().map(|turn| turn.id)
+                                        == existing.turns.last().map(|turn| turn.id)
+                                {
+                                    session.context_usage = existing.context_usage;
+                                }
                                 session.assistant_context_resets =
                                     existing.assistant_context_resets.clone();
-                                // A projection ending at the reset boundary cannot retain old usage
-                                if let Some(turn) = session.turns.last()
-                                    && session.assistant_context_resets.last() == Some(&turn.id)
-                                    && let Some(usage) = session.context_usage.as_mut()
-                                {
-                                    usage.tokens = 0;
+                                session.assistant_context_usage_before_reset = None;
+                                if session.assistant_context_reset_at_tail() {
+                                    if session.model == existing.model {
+                                        session.assistant_context_usage_before_reset =
+                                            existing.assistant_context_usage_before_reset;
+                                    }
+                                    session.context_usage.get_or_insert_default().tokens = 0;
                                 }
                             }
                             preserve_daemon_checkpoints(existing, &mut session);
@@ -885,42 +894,12 @@ impl Backend for WakuBackend {
                 self.set_assistant_tool(session_id, tool, enabled)
             }
             Command::ClearAssistantContext { turn_id } => {
-                let driver = self
-                    .sessions
-                    .lock()
-                    .get(&session_id)
-                    .map(|(_, driver)| driver.clone());
-                let mut state = self.task_state.lock();
-                let index = state
-                    .sessions
-                    .iter()
-                    .position(|session| session.id == session_id)
-                    .context("Assistant session no longer exists")?;
-                let session = &mut state.sessions[index];
-                self.task_store.hydrate(session)?;
-                if session.assistant_context_resets.contains(&turn_id) {
-                    return Ok(ResponsePayload::Ack);
-                }
-                if session.assistant_context_clear_target() != Some(turn_id)
-                    || driver
-                        .as_ref()
-                        .is_some_and(|driver| !driver.assistant_context_is_idle())
-                {
-                    bail!("The assistant turn must be settled before clearing its context");
-                }
-                session.assistant_context_resets.push(turn_id);
-                let previous_usage = session.context_usage;
-                session.context_usage.get_or_insert_default().tokens = 0;
-                state.mark_session_dirty(session_id);
-                if let Err(error) = self.task_store.save(&mut state) {
-                    state.sessions[index].assistant_context_resets.pop();
-                    state.sessions[index].context_usage = previous_usage;
-                    return Err(error.into());
-                }
-                if let Some(driver) = driver {
-                    driver.clear_assistant_context();
-                }
+                self.set_assistant_context_reset(session_id, turn_id, true)?;
                 Ok(ResponsePayload::Ack)
+            }
+            Command::UndoAssistantContextReset { turn_id } => {
+                let usage = self.set_assistant_context_reset(session_id, turn_id, false)?;
+                Ok(ResponsePayload::AssistantContextRestored { usage })
             }
             Command::ForkProviderSession { request } => {
                 Ok(ResponsePayload::ProviderSessionForked {
@@ -1036,6 +1015,9 @@ impl Backend for WakuBackend {
                         session.title == AgentSession::DEFAULT_TITLE
                             && session.auto_title.as_deref().is_none_or(|title| title == profile.name)
                     });
+                    let reset_pending = stored
+                        .as_ref()
+                        .is_some_and(AgentSession::assistant_context_reset_at_tail);
                     driver::assistant::start(
                         profile,
                         driver::assistant::TurnTools {
@@ -1052,8 +1034,13 @@ impl Backend for WakuBackend {
                         self.task_store.blobs(),
                         stored
                             .map(|mut session| {
-                                let first_turn =
-                                    session.assistant_context_resets.last().map_or(0, |id| {
+                                // Retain pre-reset history while the last boundary can be undone
+                                let first_turn = session
+                                    .assistant_context_resets
+                                    .iter()
+                                    .rev()
+                                    .nth(usize::from(reset_pending))
+                                    .map_or(0, |id| {
                                         session
                                             .turns
                                             .iter()
@@ -1073,6 +1060,7 @@ impl Backend for WakuBackend {
                                 session.messages
                             })
                             .unwrap_or_default(),
+                        reset_pending,
                         event_sender,
                         Some(crate::usage_history::AssistantUsage::new(
                             &self.usage_rates_dir,
@@ -1243,6 +1231,72 @@ fn preserve_daemon_checkpoints(existing: &AgentSession, incoming: &mut AgentSess
 }
 
 impl WakuBackend {
+    /// Persist the boundary and meter together before changing what the live driver will send
+    fn set_assistant_context_reset(
+        &self,
+        session_id: Uuid,
+        turn_id: Uuid,
+        clear: bool,
+    ) -> anyhow::Result<Option<ContextUsage>> {
+        let driver = self
+            .sessions
+            .lock()
+            .get(&session_id)
+            .map(|(_, driver)| driver.clone());
+        let mut state = self.task_state.lock();
+        let index = state
+            .sessions
+            .iter()
+            .position(|session| session.id == session_id)
+            .context("Assistant session no longer exists")?;
+        let session = &mut state.sessions[index];
+        self.task_store.hydrate(session)?;
+        if clear && session.assistant_context_resets.contains(&turn_id) {
+            return Ok(session.context_usage);
+        }
+        if session.assistant_context_reset_target() != Some(turn_id)
+            || driver
+                .as_ref()
+                .is_some_and(|driver| !driver.assistant_context_is_idle())
+        {
+            bail!("The assistant turn must be settled before changing its context");
+        }
+        let usage = session.context_usage;
+        let usage_before_reset = session.assistant_context_usage_before_reset;
+        if clear {
+            session.assistant_context_resets.push(turn_id);
+            session.assistant_context_usage_before_reset = usage;
+            session.context_usage.get_or_insert_default().tokens = 0;
+        } else {
+            if !session.assistant_context_reset_at_tail()
+                || driver
+                    .as_ref()
+                    .is_some_and(|driver| !driver.assistant_context_reset_pending())
+            {
+                bail!("The assistant context reset is no longer available to undo");
+            }
+            session.assistant_context_resets.pop();
+            session.context_usage = session.assistant_context_usage_before_reset.take();
+        }
+        let updated_usage = state.sessions[index].context_usage;
+        state.mark_session_dirty(session_id);
+        if let Err(error) = self.task_store.save(&mut state) {
+            let session = &mut state.sessions[index];
+            if clear {
+                session.assistant_context_resets.pop();
+            } else {
+                session.assistant_context_resets.push(turn_id);
+            }
+            session.context_usage = usage;
+            session.assistant_context_usage_before_reset = usage_before_reset;
+            return Err(error.into());
+        }
+        if let Some(driver) = driver {
+            driver.set_assistant_context_reset(clear);
+        }
+        Ok(updated_usage)
+    }
+
     /// Persist the chat preference before applying it to a running assistant
     fn set_assistant_tool(
         &self,
@@ -2164,6 +2218,7 @@ fn handle_driver_command(
         | Command::ForkSessionFromResponse { .. }
         | Command::RewindSessionToMessage { .. }
         | Command::ClearAssistantContext { .. }
+        | Command::UndoAssistantContextReset { .. }
         | Command::ForkProviderSession { .. }
         | Command::Workspace { .. }
         | Command::OpenTerminal { .. }

@@ -406,7 +406,6 @@ pub(crate) struct TurnTools {
 enum Control {
     Prompt(String, Vec<MessageAttachment>, TurnTools),
     Cancel,
-    ClearContext,
 }
 
 /// Closing the last handle drops the channel and cancels any active model stream
@@ -415,6 +414,8 @@ struct AssistantDriver {
     tools: parking_lot::Mutex<TurnTools>,
     /// Counts a queued prompt as busy before the worker starts its request
     busy: Arc<AtomicBool>,
+    /// Keep history available for undo until a new prompt takes the reset
+    reset_pending: Arc<AtomicBool>,
 }
 
 impl DriverControl for AssistantDriver {
@@ -438,8 +439,12 @@ impl DriverControl for AssistantDriver {
         self.commands.is_closed() || !self.busy.load(Ordering::Acquire)
     }
 
-    fn clear_assistant_context(&self) {
-        let _ = self.commands.send(Control::ClearContext);
+    fn assistant_context_reset_pending(&self) -> bool {
+        self.commands.is_closed() || self.reset_pending.load(Ordering::Acquire)
+    }
+
+    fn set_assistant_context_reset(&self, pending: bool) {
+        self.reset_pending.store(pending, Ordering::Release);
     }
 
     fn set_assistant_tool(&self, tool: AssistantTool, enabled: bool) {
@@ -466,6 +471,7 @@ pub(crate) fn start(
     attachments: AttachmentStore,
     blobs: Arc<BlobStore>,
     messages: Vec<Message>,
+    reset_pending: bool,
     events: DriverEventSender,
     usage: Option<AssistantUsage>,
 ) -> anyhow::Result<DriverHandle> {
@@ -491,6 +497,8 @@ pub(crate) fn start(
     let (tx, rx) = mpsc::unbounded_channel();
     let busy = Arc::new(AtomicBool::new(false));
     let worker_busy = busy.clone();
+    let reset_pending = Arc::new(AtomicBool::new(reset_pending));
+    let worker_reset_pending = reset_pending.clone();
     std::thread::Builder::new()
         .name("waku-assistant".into())
         .spawn(move || {
@@ -504,6 +512,7 @@ pub(crate) fn start(
                 generate_title,
                 rx,
                 &worker_busy,
+                &worker_reset_pending,
                 &events,
                 usage.as_ref(),
             ) {
@@ -516,6 +525,7 @@ pub(crate) fn start(
         commands: tx,
         tools: parking_lot::Mutex::new(tools),
         busy,
+        reset_pending,
     })))
 }
 
@@ -549,6 +559,7 @@ fn run(
     generate_title: bool,
     mut commands: mpsc::UnboundedReceiver<Control>,
     busy: &AtomicBool,
+    reset_pending: &AtomicBool,
     events: &DriverEventSender,
     usage: Option<&AssistantUsage>,
 ) -> anyhow::Result<()> {
@@ -567,12 +578,11 @@ fn run(
         while let Some(command) = commands.recv().await {
             let (prompt, input, tools) = match command {
                 Control::Prompt(prompt, input, tools) => (prompt, input, tools),
-                Control::ClearContext => {
-                    history.clear();
-                    continue;
-                }
                 Control::Cancel => continue,
             };
+            if reset_pending.swap(false, Ordering::AcqRel) {
+                history.clear();
+            }
             let _ = events.send(DriverEvent::TurnStarted);
             let request = async {
                 let (url, service) = connection_settings(&profile, &settings)?;
@@ -1129,6 +1139,7 @@ pub(crate) mod tests {
             AttachmentStore::new(project.join("attachments")),
             Arc::new(BlobStore::new(project.join("blobs"))),
             history,
+            false,
             events,
             None,
         )

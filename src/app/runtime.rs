@@ -156,12 +156,11 @@ pub(super) fn merge_remote_session_catalog(
             if remote.assistant_knowledge.is_some() {
                 local.assistant_knowledge = remote.assistant_knowledge;
             }
-            for turn_id in remote.assistant_context_resets {
-                if !local.assistant_context_resets.contains(&turn_id) {
-                    local.assistant_context_resets.push(turn_id);
-                    if local.turns.last().is_some_and(|turn| turn.id == turn_id) {
-                        local.context_usage.get_or_insert_default().tokens = 0;
-                    }
+            if local.assistant_context_resets != remote.assistant_context_resets {
+                let was_reset = local.assistant_context_reset_at_tail();
+                local.assistant_context_resets = remote.assistant_context_resets;
+                if was_reset || local.assistant_context_reset_at_tail() {
+                    local.context_usage = remote.context_usage;
                 }
             }
             local.model = remote.model;
@@ -3109,6 +3108,7 @@ impl Waku {
     /// settled turn has been fully closed, so the session is Idle.
     pub(super) fn drain_queued_message(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
         if self.response_fork_preparations.contains_key(&session_id)
+            || self.assistant_context_resets_pending.contains(&session_id)
             || self.assistant_tool_choice_pending.contains(&session_id)
         {
             return;

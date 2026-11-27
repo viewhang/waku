@@ -597,6 +597,7 @@ user_input.progress: "%{current} / %{total}"
 composer.preparing_task: 正在准备任务…
 composer.queue_followup: 排队为后续消息（⏎）
 composer.clear_context: 清空上下文
+composer.undo_clear_context: 撤销清空上下文
 composer.enable_web_search: 开启联网搜索
 composer.disable_web_search: 关闭联网搜索
 composer.enable_knowledge: 启用知识库
@@ -604,6 +605,7 @@ composer.disable_knowledge: 关闭知识库
 composer.remove_legacy_note: 请移除草稿中的旧版知识库附件后再发送
 knowledge.add_before_chat: 请先在知识库设置中添加知识库
 composer.clear_context_failed: "无法清空上下文：%{error}"
+composer.undo_clear_context_failed: "无法恢复上下文：%{error}"
 composer.message: 消息
 composer.queue_placeholder: 添加后续消息…
 composer.prompt_placeholder: 让 Waku 构建些什么…

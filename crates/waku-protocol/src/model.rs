@@ -982,9 +982,12 @@ pub struct AgentSession {
     /// Library tools are off until explicitly enabled in this conversation
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_knowledge: Option<bool>,
-    /// Completed assistant chat boundaries retained as transcript dividers
+    /// Assistant chat boundaries retained as transcript dividers
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assistant_context_resets: Vec<Uuid>,
+    /// The context meter reading to restore if the latest reset is undone
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_context_usage_before_reset: Option<ContextUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub runtime_mode: RuntimeMode,
@@ -1073,6 +1076,7 @@ impl AgentSession {
             assistant_web_search: None,
             assistant_knowledge: None,
             assistant_context_resets: Vec::new(),
+            assistant_context_usage_before_reset: None,
             model: None,
             runtime_mode: RuntimeMode::FullAccess,
             reasoning_effort: None,
@@ -1115,6 +1119,7 @@ impl AgentSession {
             assistant_web_search: self.assistant_web_search,
             assistant_knowledge: self.assistant_knowledge,
             assistant_context_resets: self.assistant_context_resets.clone(),
+            assistant_context_usage_before_reset: None,
             model: self.model.clone(),
             runtime_mode: RuntimeMode::default(),
             reasoning_effort: None,
@@ -1128,7 +1133,9 @@ impl AgentSession {
             provider_cursor: None,
             available_commands: Vec::new(),
             thread_goal: None,
-            context_usage: None,
+            context_usage: self
+                .context_usage
+                .filter(|_| self.provider == ProviderKind::Assistant),
             runtime_event_cursor: None,
             provider_session_id: None,
             messages: Vec::new(),
@@ -1158,15 +1165,21 @@ impl AgentSession {
         }
     }
 
-    /// Clear only at a settled turn with no follow-up already queued
-    pub fn assistant_context_clear_target(&self) -> Option<Uuid> {
+    /// A reset can be changed only at a settled turn with no follow-up queued
+    pub fn assistant_context_reset_target(&self) -> Option<Uuid> {
         let turn = self.turns.last()?;
         (self.provider == ProviderKind::Assistant
             && !self.is_busy()
             && self.queued_messages.is_empty()
-            && turn.status != TurnStatus::Running
-            && self.assistant_context_resets.last() != Some(&turn.id))
-        .then_some(turn.id)
+            && turn.status != TurnStatus::Running)
+            .then_some(turn.id)
+    }
+
+    /// A boundary after the last turn has yet to be used by a follow-up
+    pub fn assistant_context_reset_at_tail(&self) -> bool {
+        self.turns
+            .last()
+            .is_some_and(|turn| self.assistant_context_resets.last() == Some(&turn.id))
     }
 
     /// Derives [`Self::last_reply_at`] from the turn history when it is not

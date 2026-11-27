@@ -794,6 +794,7 @@ fn command_targets_runtime(command: &Command) -> bool {
             | Command::ForkSessionFromResponse { .. }
             | Command::RewindSessionToMessage { .. }
             | Command::ClearAssistantContext { .. }
+            | Command::UndoAssistantContextReset { .. }
             | Command::SetAssistantWebSearch { .. }
             | Command::SetAssistantTool { .. }
             | Command::OpenTerminal { .. }
@@ -1009,7 +1010,8 @@ fn task_catalog_action(command: &Command) -> TaskCatalogAction {
         | Command::RewindSessionToMessage { .. }
         | Command::SetAssistantWebSearch { .. }
         | Command::SetAssistantTool { .. }
-        | Command::ClearAssistantContext { .. } => TaskCatalogAction::Changed,
+        | Command::ClearAssistantContext { .. }
+        | Command::UndoAssistantContextReset { .. } => TaskCatalogAction::Changed,
         _ => TaskCatalogAction::None,
     }
 }
@@ -1434,7 +1436,7 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn assistant_context_reset_and_search_choice_survive_reopen() {
+    fn assistant_context_reset_undo_and_search_choice_survive_reopen() {
         use crate::driver::assistant::tests::{mock_service, request, stream};
         use crate::model::{AssistantTool, ContextUsage, MessageRole, TurnStatus};
         use waku_protocol::knowledge::{KnowledgeModel, KnowledgeOperation, LibraryConfig};
@@ -1449,13 +1451,18 @@ mod tests {
         };
         let (listener, mut service) = mock_service("Test provider", "test-chat");
         let mock_provider = std::thread::spawn(move || {
-            let mut expected = Vec::new();
-            for (prompt, web_search, knowledge) in [
-                ("first new prompt", true, false),
-                ("second new prompt", true, true),
-                ("search off", false, true),
-                ("knowledge off", false, false),
+            let mut expected = vec!["old context", "old answer"];
+            for (prompt, web_search, knowledge, reset) in [
+                ("undo while open", true, false, false),
+                ("undo after reopen", true, false, false),
+                ("first new prompt", true, false, true),
+                ("second new prompt", true, true, false),
+                ("search off", false, true, false),
+                ("knowledge off", false, false, false),
             ] {
+                if reset {
+                    expected.clear();
+                }
                 expected.push(prompt);
                 let (socket, _, body, _) = request(&listener);
                 let tools: Vec<_> = body["tools"]
@@ -1602,6 +1609,44 @@ mod tests {
                 }
             }
         };
+        let hydrate = |backend: &WakuBackend| {
+            let ResponsePayload::Session {
+                session: Some(session),
+            } = call(backend, Uuid::nil(), Command::HydrateSession { session_id })
+            else {
+                panic!("expected saved assistant session");
+            };
+            session
+        };
+        let record_reply = |session: &mut AgentSession, prompt: &str| {
+            let turn_id = session.begin_turn(prompt);
+            session.push_message(MessageRole::Assistant, "reply");
+            session.finish_active_turn(TurnStatus::Completed);
+            turn_id
+        };
+        let clear = |backend: &WakuBackend, turn_id| {
+            call(
+                backend,
+                Uuid::nil(),
+                Command::ClearAssistantContext { turn_id },
+            );
+        };
+        let undo = |backend: &WakuBackend, turn_id| {
+            let ResponsePayload::AssistantContextRestored { usage } = call(
+                backend,
+                Uuid::nil(),
+                Command::UndoAssistantContextReset { turn_id },
+            ) else {
+                panic!("expected restored context usage");
+            };
+            assert_eq!(
+                usage,
+                Some(ContextUsage {
+                    tokens: 128,
+                    window: Some(4000)
+                })
+            );
+        };
 
         let backend = open_backend();
         let runtime_id = Uuid::new_v4();
@@ -1634,24 +1679,11 @@ mod tests {
             Command::SetAssistantWebSearch { enabled: true },
         );
         for _ in 0..2 {
-            call(
-                &backend,
-                Uuid::nil(),
-                Command::ClearAssistantContext { turn_id },
-            );
+            clear(&backend, turn_id);
         }
         // A client saving the old projection must preserve the cleared reading
         save(&backend, &session);
-        let ResponsePayload::Session {
-            session: Some(cleared),
-        } = call(
-            &backend,
-            Uuid::nil(),
-            Command::HydrateSession { session_id },
-        )
-        else {
-            panic!("expected saved assistant session");
-        };
+        let cleared = hydrate(&backend);
         assert_eq!(
             cleared.context_usage,
             Some(ContextUsage {
@@ -1659,34 +1691,60 @@ mod tests {
                 window: Some(4000),
             })
         );
-        session = cleared;
+        undo(&backend, turn_id);
+        // A stale cleared projection cannot bring back an undone boundary or lose the meter
+        save(&backend, &cleared);
+        session = hydrate(&backend);
+        assert!(session.assistant_context_resets.is_empty());
+        assert_eq!(session.context_usage.unwrap().tokens, 128);
+        prompt(&backend, runtime_id, "undo while open");
+        let turn_id = record_reply(&mut session, "undo while open");
+        save(&backend, &session);
+        clear(&backend, turn_id);
+        drop(backend);
+
+        let backend = open_backend();
+        let runtime_id = Uuid::new_v4();
+        start(&backend, runtime_id);
+        undo(&backend, turn_id);
+        session = hydrate(&backend);
+        assert!(session.assistant_context_resets.is_empty());
+        prompt(&backend, runtime_id, "undo after reopen");
+        let turn_id = record_reply(&mut session, "undo after reopen");
+        save(&backend, &session);
+        clear(&backend, turn_id);
         prompt(&backend, runtime_id, "first new prompt");
+        // The live runtime rejects undo even before a client saves the new turn
+        let undo_after_prompt = backend.handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                runtime_id: Uuid::nil(),
+                session_id,
+                command: Command::UndoAssistantContextReset { turn_id },
+            },
+            hub.event_sink(session_id, Uuid::nil()),
+        );
+        assert!(
+            undo_after_prompt
+                .unwrap_err()
+                .to_string()
+                .contains("no longer available")
+        );
         let knowledge = |enabled| Command::SetAssistantTool {
             tool: AssistantTool::Knowledge,
             enabled,
         };
         call(&backend, Uuid::nil(), knowledge(true));
-        session.begin_turn("first new prompt");
-        session.push_message(MessageRole::Assistant, "reply");
-        session.finish_active_turn(TurnStatus::Completed);
+        record_reply(&mut session, "first new prompt");
         save(&backend, &session);
         drop(backend);
 
         let backend = open_backend();
-        let ResponsePayload::Session {
-            session: Some(restored),
-        } = call(
-            &backend,
-            Uuid::nil(),
-            Command::HydrateSession { session_id },
-        )
-        else {
-            panic!("expected saved assistant session");
-        };
+        let restored = hydrate(&backend);
         assert_eq!(restored.assistant_context_resets, vec![turn_id]);
         assert_eq!(restored.assistant_web_search, Some(true));
         assert_eq!(restored.assistant_knowledge, Some(true));
-        assert_eq!(restored.messages.len(), 4);
+        assert_eq!(restored.messages.len(), 8);
         assert_eq!(restored.messages[0].content, "old context");
         let ResponsePayload::Session {
             session: Some(other),

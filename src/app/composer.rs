@@ -2961,14 +2961,16 @@ impl Waku {
         cx.notify();
     }
 
-    /// The daemon acknowledges the reset before the next prompt can leave the composer
-    fn clear_assistant_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((session_id, turn_id)) = self
-            .selected_session()
-            .and_then(|session| Some((session.id, session.assistant_context_clear_target()?)))
-        else {
+    /// Wait for the daemon to apply the boundary change before allowing a prompt
+    fn toggle_assistant_context_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.selected_session() else {
             return;
         };
+        let Some(turn_id) = session.assistant_context_reset_target() else {
+            return;
+        };
+        let session_id = session.id;
+        let undo = session.assistant_context_reset_at_tail();
         if !self.assistant_context_resets_pending.insert(session_id) {
             return;
         }
@@ -2978,39 +2980,52 @@ impl Waku {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    client.request(
-                        session_id,
-                        Uuid::nil(),
-                        waku_client::Command::ClearAssistantContext { turn_id },
-                    )
+                    use waku_client::{Command, ResponsePayload};
+                    let command = if undo {
+                        Command::UndoAssistantContextReset { turn_id }
+                    } else {
+                        Command::ClearAssistantContext { turn_id }
+                    };
+                    match (undo, client.request(session_id, Uuid::nil(), command)?) {
+                        (false, ResponsePayload::Ack) => Ok(None),
+                        (true, ResponsePayload::AssistantContextRestored { usage }) => Ok(usage),
+                        _ => anyhow::bail!(tr!("assistant.invalid_response")),
+                    }
                 })
                 .await;
             let _ = waku.update(cx, |waku, cx| {
                 waku.assistant_context_resets_pending.remove(&session_id);
                 match result {
-                    Ok(waku_client::ResponsePayload::Ack) => {
+                    Ok(usage) => {
                         if let Some(session) = waku
                             .state
                             .sessions
                             .iter_mut()
                             .find(|session| session.id == session_id)
-                            && !session.assistant_context_resets.contains(&turn_id)
                         {
-                            session.assistant_context_resets.push(turn_id);
-                            session.context_usage.get_or_insert_default().tokens = 0;
+                            if undo {
+                                session.assistant_context_resets.retain(|id| *id != turn_id);
+                                if session.turns.last().is_some_and(|turn| turn.id == turn_id) {
+                                    session.context_usage = usage;
+                                }
+                            } else if !session.assistant_context_resets.contains(&turn_id) {
+                                session.assistant_context_resets.push(turn_id);
+                                if session.assistant_context_reset_at_tail() {
+                                    session.context_usage.get_or_insert_default().tokens = 0;
+                                }
+                            }
                         }
                         if waku.state.selected_session == Some(session_id) {
                             waku.scroll_transcript_to_bottom(cx);
                         }
                     }
-                    result => {
-                        let error = result.err().map_or_else(
-                            || tr!("assistant.invalid_response"),
-                            |error| error.to_string(),
-                        );
-                        waku.show_error_toast(tr!("composer.clear_context_failed", error = error));
-                    }
+                    Err(error) => waku.show_error_toast(if undo {
+                        tr!("composer.undo_clear_context_failed", error = error)
+                    } else {
+                        tr!("composer.clear_context_failed", error = error)
+                    }),
                 }
+                waku.drain_queued_message(session_id, cx);
                 cx.notify();
             });
         })
@@ -3144,8 +3159,10 @@ impl Waku {
                         .when(native, |row| {
                             let enabled = !resetting_context
                                 && session
-                                    .and_then(AgentSession::assistant_context_clear_target)
+                                    .and_then(AgentSession::assistant_context_reset_target)
                                     .is_some();
+                            let undo =
+                                session.is_some_and(AgentSession::assistant_context_reset_at_tail);
                             let focus =
                                 self.transcript_control_focus("clear-assistant-context", cx);
                             row.child(
@@ -3157,7 +3174,11 @@ impl Waku {
                                     .items_center()
                                     .justify_center()
                                     .child(icon(
-                                        "icons/eraser.svg",
+                                        if undo {
+                                            "icons/x.svg"
+                                        } else {
+                                            "icons/eraser.svg"
+                                        },
                                         14.0,
                                         if enabled {
                                             theme.text_secondary
@@ -3169,12 +3190,16 @@ impl Waku {
                                     .tab_index(0)
                                     .tab_stop(true)
                                     .focus_visible(|style| style.bg(theme.overlay_strong))
-                                    .tooltip(Tooltip::text(tr!("composer.clear_context")))
+                                    .tooltip(Tooltip::text(if undo {
+                                        tr!("composer.undo_clear_context")
+                                    } else {
+                                        tr!("composer.clear_context")
+                                    }))
                                     .when(enabled, |button| {
                                         button
                                             .hover(|element| element.bg(theme.overlay))
                                             .active(|element| element.bg(theme.overlay_strong))
-                                            .on_activation(cx, Self::clear_assistant_context)
+                                            .on_activation(cx, Self::toggle_assistant_context_reset)
                                     }),
                             )
                         })

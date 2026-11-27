@@ -1223,6 +1223,8 @@ composer.queue_followup:
   en: Queue as follow-up (⏎)
 composer.clear_context:
   en: Clear context
+composer.undo_clear_context:
+  en: Undo context clear
 composer.enable_web_search:
   en: Enable web search
 composer.disable_web_search:
@@ -1237,6 +1239,8 @@ knowledge.add_before_chat:
   en: Add a library in Knowledge Library settings first
 composer.clear_context_failed:
   en: "Could not clear context: %{error}"
+composer.undo_clear_context_failed:
+  en: "Could not restore context: %{error}"
 composer.message:
   en: Message
 composer.queue_placeholder:

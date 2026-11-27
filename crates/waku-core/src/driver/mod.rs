@@ -111,8 +111,12 @@ impl DriverHandle {
         self.inner.assistant_context_is_idle()
     }
 
-    pub(crate) fn clear_assistant_context(&self) {
-        self.inner.clear_assistant_context();
+    pub(crate) fn assistant_context_reset_pending(&self) -> bool {
+        self.inner.assistant_context_reset_pending()
+    }
+
+    pub(crate) fn set_assistant_context_reset(&self, pending: bool) {
+        self.inner.set_assistant_context_reset(pending);
     }
 
     pub(crate) fn set_assistant_tool(&self, tool: crate::model::AssistantTool, enabled: bool) {
@@ -182,7 +186,10 @@ pub trait DriverControl: Send + Sync {
     fn assistant_context_is_idle(&self) -> bool {
         false
     }
-    fn clear_assistant_context(&self) {}
+    fn assistant_context_reset_pending(&self) -> bool {
+        false
+    }
+    fn set_assistant_context_reset(&self, _pending: bool) {}
     fn set_assistant_tool(&self, _tool: crate::model::AssistantTool, _enabled: bool) {}
     fn cancel_computer_use(&self) {}
     fn refresh_background_work(&self) {}

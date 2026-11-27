@@ -626,6 +626,7 @@ user_input.progress: "%{current} / %{total}"
 composer.preparing_task: タスクを準備中…
 composer.queue_followup: フォローアップとしてキューに追加（⏎）
 composer.clear_context: コンテキストをクリア
+composer.undo_clear_context: コンテキストのクリアを取り消す
 composer.enable_web_search: ウェブ検索をオンにする
 composer.disable_web_search: ウェブ検索をオフにする
 composer.enable_knowledge: ライブラリを有効にする
@@ -633,6 +634,7 @@ composer.disable_knowledge: ライブラリを無効にする
 composer.remove_legacy_note: 送信する前に、下書きから旧形式のライブラリ添付を削除してください
 knowledge.add_before_chat: 先にライブラリ設定でライブラリを追加してください
 composer.clear_context_failed: "コンテキストをクリアできませんでした：%{error}"
+composer.undo_clear_context_failed: "コンテキストを復元できませんでした：%{error}"
 transcript.context_cleared: コンテキストをクリアしました
 composer.message: メッセージ
 composer.queue_placeholder: フォローアップを追加…
