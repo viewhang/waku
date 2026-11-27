@@ -2152,11 +2152,13 @@ impl Waku {
                 .into_any_element()
         };
         let waku = cx.entity().downgrade();
-        let menu = self.menu_handle(format!("session-{session_id}"), cx);
+        let row_id = SharedString::from(format!("session-{session_id}"));
+        let menu = self.menu_handle(row_id.clone(), cx);
         let row_focus = menu.trigger_focus_handle().clone();
         let keyboard_menu = menu.clone();
         let row = div()
-            .id(SharedString::from(format!("session-{}", session.id)))
+            .id(row_id.clone())
+            .group(row_id.clone())
             .w_full()
             .min_w_0()
             .flex()
@@ -2179,6 +2181,13 @@ impl Waku {
                     .gap(px(6.0))
                     .overflow_hidden()
                     .line_height(sp(18.0))
+                    .when(session.status == SessionStatus::Failed, |element| {
+                        element.child(icon(
+                            "icons/x.svg",
+                            12.0,
+                            status_color(&theme, session.status),
+                        ))
+                    })
                     .child(title)
                     .when(working, |element| {
                         element.child(motion::spin_slow(icon(
@@ -2197,13 +2206,6 @@ impl Waku {
                     .when(session.status == SessionStatus::Waiting, |element| {
                         element.child(icon(
                             "icons/alert.svg",
-                            12.0,
-                            status_color(&theme, session.status),
-                        ))
-                    })
-                    .when(session.status == SessionStatus::Failed, |element| {
-                        element.child(icon(
-                            "icons/x.svg",
                             12.0,
                             status_color(&theme, session.status),
                         ))
@@ -2228,7 +2230,12 @@ impl Waku {
                                 .h(px(18.0))
                                 .flex_none()
                                 .tab_index(0)
-                                .focus_visible(|style| style.border_1().border_color(theme.accent))
+                                // Keep the title width stable when the trash button appears
+                                .opacity(0.0)
+                                .group_hover(row_id, |style| style.opacity(1.0))
+                                .focus_visible(|style| {
+                                    style.opacity(1.0).border_1().border_color(theme.accent)
+                                })
                                 .tooltip(Tooltip::text(tr!("session.delete")))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_activation(cx, move |this, window, cx| {
