@@ -1645,15 +1645,7 @@ impl Waku {
                         .hover(|style| style.bg(theme.overlay))
                         .active(|style| style.bg(theme.overlay_strong))
                         .tooltip(Tooltip::text(tr!("menu.new_task")))
-                        .child(icon(
-                            if assistant {
-                                "icons/plus.svg"
-                            } else {
-                                "icons/compose.svg"
-                            },
-                            14.0,
-                            theme.text_secondary,
-                        ))
+                        .child(icon("icons/compose.svg", 14.0, theme.text_secondary))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
