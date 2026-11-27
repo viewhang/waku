@@ -2210,20 +2210,6 @@ impl Waku {
                             status_color(&theme, session.status),
                         ))
                     })
-                    .when(assistant_child && !renaming, |element| {
-                        element.child(
-                            icon_button("rename-session", "icons/pencil.svg", theme)
-                                .h(px(18.0))
-                                .flex_none()
-                                .tab_index(0)
-                                .focus_visible(|style| style.border_1().border_color(theme.accent))
-                                .tooltip(Tooltip::text(tr!("common.rename")))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_activation(cx, move |this, window, cx| {
-                                    this.begin_session_rename(session_id, window, cx);
-                                }),
-                        )
-                    })
                     .when(!renaming, |element| {
                         element.child(
                             icon_button("delete-session", "icons/trash.svg", theme)
